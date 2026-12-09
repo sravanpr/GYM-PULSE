@@ -11,10 +11,11 @@ import {
   EnrichedMember,
   PaymentMode,
   TransactionType,
+  TrainingType,
 } from '../types/database';
 import { applyGymTheme } from '../lib/theme';
 import { compressImageToDataUrl, compressImageToWebP } from '../lib/imageCompressor';
-import { enrichMembers, todayISO } from '../lib/utils';
+import { DEFAULT_WELCOME_TEMPLATE, enrichMembers, formatTrainingType, todayISO } from '../lib/utils';
 import { DemoStore, getInitialDemoStore, saveDemoStore } from '../lib/demoSeed';
 
 interface EnrollOrRenewInput {
@@ -24,6 +25,7 @@ interface EnrollOrRenewInput {
   startDate: string;
   endDate: string;
   planPrice: number;
+  membershipFee?: number;
   discount: number;
   amountPaidNow: number;
   paymentMode: PaymentMode;
@@ -33,6 +35,7 @@ interface EnrollOrRenewInput {
 interface CreateMemberWithPlanInput {
   fullName: string;
   phone: string;
+  trainingType: TrainingType;
   batchId: string | null;
   joinDate: string;
   notes: string;
@@ -42,6 +45,7 @@ interface CreateMemberWithPlanInput {
   startDate: string;
   endDate: string;
   planPrice: number;
+  membershipFee: number;
   discount: number;
   amountPaidNow: number;
   paymentMode: PaymentMode;
@@ -70,7 +74,18 @@ interface GymContextValue {
     logoFile?: File | null;
   }) => Promise<void>;
   updateGymSettings: (
-    updates: Partial<Pick<Gym, 'name' | 'phone' | 'currency' | 'theme_color' | 'dark_mode' | 'whatsapp_template'>>,
+    updates: Partial<
+      Pick<
+        Gym,
+        | 'name'
+        | 'phone'
+        | 'currency'
+        | 'theme_color'
+        | 'dark_mode'
+        | 'whatsapp_template'
+        | 'welcome_whatsapp_template'
+      >
+    >,
     logoFile?: File | null
   ) => Promise<void>;
   saveBatch: (batch: Partial<Batch> & { name: string; start_time: string; end_time: string; capacity: number }) => Promise<void>;
@@ -110,13 +125,17 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
 
   const syncFromDemo = (store: DemoStore) => {
-    setGym(store.gym);
+    const hydratedGym: Gym = {
+      ...store.gym,
+      welcome_whatsapp_template: store.gym.welcome_whatsapp_template || DEFAULT_WELCOME_TEMPLATE,
+    };
+    setGym(hydratedGym);
     setBatches(store.batches);
     setPlans(store.plans);
     setMembers(store.members);
     setSubscriptions(store.subscriptions);
     setTransactions(store.transactions);
-    applyGymTheme(store.gym.theme_color, store.gym.dark_mode, store.gym.name, store.gym.logo_url);
+    applyGymTheme(hydratedGym.theme_color, hydratedGym.dark_mode, hydratedGym.name, hydratedGym.logo_url);
   };
 
   const persistDemo = (updater: (prev: DemoStore) => DemoStore) => {
@@ -147,8 +166,12 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      setGym(gymRow as Gym);
-      applyGymTheme(gymRow.theme_color, gymRow.dark_mode, gymRow.name, gymRow.logo_url);
+      const loadedGym: Gym = {
+        ...(gymRow as Gym),
+        welcome_whatsapp_template: gymRow.welcome_whatsapp_template || DEFAULT_WELCOME_TEMPLATE,
+      };
+      setGym(loadedGym);
+      applyGymTheme(loadedGym.theme_color, loadedGym.dark_mode, loadedGym.name, loadedGym.logo_url);
 
       const [bRes, pRes, mRes, sRes, tRes] = await Promise.all([
         supabase.from('batches').select('*').eq('gym_id', gymRow.id).order('start_time', { ascending: true }),
@@ -295,7 +318,6 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (updated) finalGym = updated as Gym;
     }
 
-    // Seed starter plans & starter batches so new gym owner isn't staring at empty dropdowns
     await Promise.all([
       supabase.from('plans').insert([
         { gym_id: finalGym.id, name: 'Monthly Plan', duration_days: 30, price: 1000 },
@@ -347,7 +369,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (batch.id) {
           return {
             ...prev,
-            batches: prev.batches.map((b) => (b.id === batch.id ? { ...b, ...batch } as Batch : b)),
+            batches: prev.batches.map((b) => (b.id === batch.id ? ({ ...b, ...batch } as Batch) : b)),
           };
         }
         const created: Batch = {
@@ -412,7 +434,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (plan.id) {
           return {
             ...prev,
-            plans: prev.plans.map((p) => (p.id === plan.id ? { ...p, ...plan } as Plan : p)),
+            plans: prev.plans.map((p) => (p.id === plan.id ? ({ ...p, ...plan } as Plan) : p)),
           };
         }
         const created: Plan = {
@@ -466,6 +488,57 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await refreshAll();
   };
 
+  // Helper to split total paid today into itemized Membership Fee vs Training Fee ledger entries
+  const buildSplitIncomeRows = (params: {
+    gymId: string;
+    memberId: string;
+    subscriptionId: string;
+    memberName: string;
+    planName: string;
+    trainingType?: TrainingType;
+    membershipFee: number;
+    amountPaidNow: number;
+    paymentMode: PaymentMode;
+  }) => {
+    const rows: Omit<Transaction, 'id' | 'created_at'>[] = [];
+    if (params.amountPaidNow <= 0) return rows;
+
+    const memFee = Math.max(0, Number(params.membershipFee || 0));
+    const paidForMembership = Math.min(params.amountPaidNow, memFee);
+    const paidForTraining = Math.max(0, params.amountPaidNow - paidForMembership);
+    const trainingLabel = formatTrainingType(params.trainingType);
+
+    if (paidForMembership > 0) {
+      rows.push({
+        gym_id: params.gymId,
+        type: 'INCOME',
+        category: 'MEMBERSHIP_FEE',
+        amount: paidForMembership,
+        payment_mode: params.paymentMode,
+        transaction_date: todayISO(),
+        subscription_id: params.subscriptionId,
+        member_id: params.memberId,
+        notes: `Admission / Membership Fee — ${params.memberName}`,
+      });
+    }
+
+    if (paidForTraining > 0) {
+      rows.push({
+        gym_id: params.gymId,
+        type: 'INCOME',
+        category: 'TRAINING_FEE',
+        amount: paidForTraining,
+        payment_mode: params.paymentMode,
+        transaction_date: todayISO(),
+        subscription_id: params.subscriptionId,
+        member_id: params.memberId,
+        notes: `${params.planName} (${trainingLabel}) — ${params.memberName}`,
+      });
+    }
+
+    return rows;
+  };
+
   const createMemberWithSubscription: GymContextValue['createMemberWithSubscription'] = async (input) => {
     if (!gym) return;
     let photoUrl: string | null = null;
@@ -482,6 +555,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         batch_id: input.batchId,
         full_name: input.fullName,
         phone: input.phone,
+        training_type: input.trainingType,
         photo_url: photoUrl,
         join_date: input.joinDate,
         notes: input.notes,
@@ -497,32 +571,28 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         start_date: input.startDate,
         end_date: input.endDate,
         plan_price: input.planPrice,
+        membership_fee: input.membershipFee,
         discount: input.discount,
         amount_paid: input.amountPaidNow,
         created_at: new Date().toISOString(),
       };
-      const newTx: Transaction | null =
-        input.amountPaidNow > 0
-          ? {
-              id: uid(),
-              gym_id: gym.id,
-              type: 'INCOME',
-              category: 'MEMBERSHIP',
-              amount: input.amountPaidNow,
-              payment_mode: input.paymentMode,
-              transaction_date: todayISO(),
-              subscription_id: subId,
-              member_id: memberId,
-              notes: `${input.planName} — ${input.fullName}`,
-              created_at: new Date().toISOString(),
-            }
-          : null;
+      const txRows = buildSplitIncomeRows({
+        gymId: gym.id,
+        memberId,
+        subscriptionId: subId,
+        memberName: input.fullName,
+        planName: input.planName,
+        trainingType: input.trainingType,
+        membershipFee: input.membershipFee,
+        amountPaidNow: input.amountPaidNow,
+        paymentMode: input.paymentMode,
+      }).map((r) => ({ ...r, id: uid(), created_at: new Date().toISOString() }));
 
       persistDemo((prev) => ({
         ...prev,
         members: [newMember, ...prev.members],
         subscriptions: [newSub, ...prev.subscriptions],
-        transactions: newTx ? [newTx, ...prev.transactions] : prev.transactions,
+        transactions: [...txRows, ...prev.transactions],
       }));
       return;
     }
@@ -534,6 +604,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         batch_id: input.batchId,
         full_name: input.fullName,
         phone: input.phone,
+        training_type: input.trainingType,
         photo_url: photoUrl,
         join_date: input.joinDate,
         notes: input.notes,
@@ -553,6 +624,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         start_date: input.startDate,
         end_date: input.endDate,
         plan_price: input.planPrice,
+        membership_fee: input.membershipFee,
         discount: input.discount,
         amount_paid: input.amountPaidNow,
       })
@@ -561,18 +633,20 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (sErr) throw sErr;
 
-    if (input.amountPaidNow > 0) {
-      await supabase.from('transactions').insert({
-        gym_id: gym.id,
-        type: 'INCOME',
-        category: 'MEMBERSHIP',
-        amount: input.amountPaidNow,
-        payment_mode: input.paymentMode,
-        transaction_date: todayISO(),
-        subscription_id: createdSub.id,
-        member_id: createdMember.id,
-        notes: `${input.planName} — ${input.fullName}`,
-      });
+    const txRows = buildSplitIncomeRows({
+      gymId: gym.id,
+      memberId: createdMember.id,
+      subscriptionId: createdSub.id,
+      memberName: input.fullName,
+      planName: input.planName,
+      trainingType: input.trainingType,
+      membershipFee: input.membershipFee,
+      amountPaidNow: input.amountPaidNow,
+      paymentMode: input.paymentMode,
+    });
+
+    if (txRows.length > 0) {
+      await supabase.from('transactions').insert(txRows);
     }
 
     await refreshAll();
@@ -616,6 +690,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const renewOrAddSubscription: GymContextValue['renewOrAddSubscription'] = async (input) => {
     if (!gym) return;
     const member = members.find((m) => m.id === input.memberId);
+    const memFee = Number(input.membershipFee || 0);
 
     if (isDemo) {
       const subId = uid();
@@ -628,31 +703,27 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         start_date: input.startDate,
         end_date: input.endDate,
         plan_price: input.planPrice,
+        membership_fee: memFee,
         discount: input.discount,
         amount_paid: input.amountPaidNow,
         created_at: new Date().toISOString(),
       };
-      const newTx: Transaction | null =
-        input.amountPaidNow > 0
-          ? {
-              id: uid(),
-              gym_id: gym.id,
-              type: 'INCOME',
-              category: 'MEMBERSHIP',
-              amount: input.amountPaidNow,
-              payment_mode: input.paymentMode,
-              transaction_date: todayISO(),
-              subscription_id: subId,
-              member_id: input.memberId,
-              notes: input.notes || `Renewal: ${input.planName} — ${member?.full_name || ''}`,
-              created_at: new Date().toISOString(),
-            }
-          : null;
+      const txRows = buildSplitIncomeRows({
+        gymId: gym.id,
+        memberId: input.memberId,
+        subscriptionId: subId,
+        memberName: member?.full_name || '',
+        planName: `Renewal: ${input.planName}`,
+        trainingType: member?.training_type,
+        membershipFee: memFee,
+        amountPaidNow: input.amountPaidNow,
+        paymentMode: input.paymentMode,
+      }).map((r) => ({ ...r, id: uid(), created_at: new Date().toISOString() }));
 
       persistDemo((prev) => ({
         ...prev,
         subscriptions: [newSub, ...prev.subscriptions],
-        transactions: newTx ? [newTx, ...prev.transactions] : prev.transactions,
+        transactions: [...txRows, ...prev.transactions],
       }));
       return;
     }
@@ -667,6 +738,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         start_date: input.startDate,
         end_date: input.endDate,
         plan_price: input.planPrice,
+        membership_fee: memFee,
         discount: input.discount,
         amount_paid: input.amountPaidNow,
       })
@@ -675,18 +747,20 @@ export const GymProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (sErr) throw sErr;
 
-    if (input.amountPaidNow > 0) {
-      await supabase.from('transactions').insert({
-        gym_id: gym.id,
-        type: 'INCOME',
-        category: 'MEMBERSHIP',
-        amount: input.amountPaidNow,
-        payment_mode: input.paymentMode,
-        transaction_date: todayISO(),
-        subscription_id: createdSub.id,
-        member_id: input.memberId,
-        notes: input.notes || `Renewal: ${input.planName} — ${member?.full_name || ''}`,
-      });
+    const txRows = buildSplitIncomeRows({
+      gymId: gym.id,
+      memberId: input.memberId,
+      subscriptionId: createdSub.id,
+      memberName: member?.full_name || '',
+      planName: `Renewal: ${input.planName}`,
+      trainingType: member?.training_type,
+      membershipFee: memFee,
+      amountPaidNow: input.amountPaidNow,
+      paymentMode: input.paymentMode,
+    });
+
+    if (txRows.length > 0) {
+      await supabase.from('transactions').insert(txRows);
     }
 
     await refreshAll();
