@@ -2,6 +2,8 @@ export type TransactionType = 'INCOME' | 'EXPENSE';
 
 export type PaymentMode = 'UPI' | 'CASH' | 'CARD' | 'BANK';
 
+export type TrainingType = 'CARDIO' | 'STRENGTH' | 'BOTH';
+
 export interface Gym {
   id: string;
   owner_id: string;
@@ -12,6 +14,7 @@ export interface Gym {
   theme_color: string;
   dark_mode: boolean;
   whatsapp_template: string;
+  welcome_whatsapp_template?: string;
   created_at: string;
 }
 
@@ -42,6 +45,7 @@ export interface Member {
   batch_id: string | null;
   full_name: string;
   phone: string;
+  training_type?: TrainingType;
   photo_url: string | null;
   join_date: string;
   notes: string;
@@ -58,6 +62,7 @@ export interface Subscription {
   start_date: string;
   end_date: string;
   plan_price: number;
+  membership_fee?: number;
   discount: number;
   amount_paid: number;
   created_at: string;
