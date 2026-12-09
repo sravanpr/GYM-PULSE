@@ -1,4 +1,13 @@
-import { EnrichedMember, Member, Subscription, Batch, MemberStatus } from '../types/database';
+import { EnrichedMember, Member, Subscription, Batch, MemberStatus, TrainingType } from '../types/database';
+
+export const DEFAULT_WELCOME_TEMPLATE =
+  "Welcome to {gym_name}, {member_name}! 💪 Your enrollment ({training_type}) is confirmed. Membership Fee: {membership_fee} | Training Fee: {training_fee} | Total Paid: {amount_paid} | Valid till: {expiry_date}. Let's crush your goals!";
+
+export function formatTrainingType(type?: TrainingType): string {
+  if (type === 'CARDIO') return 'Cardio Only';
+  if (type === 'STRENGTH') return 'Strength Training Only';
+  return 'Cardio + Strength';
+}
 
 export function todayISO(): string {
   const now = new Date();
@@ -60,7 +69,9 @@ export function enrichMembers(
     );
     const latestSub = mSubs[0] || null;
     const totalBalanceDue = mSubs.reduce((acc, s) => {
-      const due = Math.max(0, Number(s.plan_price) - Number(s.discount || 0) - Number(s.amount_paid));
+      const totalPayable =
+        Number(s.plan_price) + Number(s.membership_fee || 0) - Number(s.discount || 0);
+      const due = Math.max(0, totalPayable - Number(s.amount_paid));
       return acc + due;
     }, 0);
 
@@ -80,6 +91,7 @@ export function enrichMembers(
 
     return {
       ...member,
+      training_type: member.training_type || 'BOTH',
       latestSub,
       status,
       daysLeft,
@@ -89,6 +101,14 @@ export function enrichMembers(
   });
 }
 
+function normalizePhone(phone: string): string {
+  let digits = phone.replace(/[^0-9]/g, '');
+  if (digits.length === 10) {
+    digits = `91${digits}`;
+  }
+  return digits;
+}
+
 export function buildWhatsAppLink(params: {
   phone: string;
   template: string;
@@ -96,18 +116,47 @@ export function buildWhatsAppLink(params: {
   gymName: string;
   expiryDate: string;
   balanceDueFormatted: string;
+  trainingType?: TrainingType;
 }): string {
-  let digits = params.phone.replace(/[^0-9]/g, '');
-  if (digits.length === 10) {
-    // Default 10-digit numbers to +91 if country code omitted
-    digits = `91${digits}`;
-  }
-
+  const digits = normalizePhone(params.phone);
   const msg = params.template
     .replace(/\{member_name\}/g, params.memberName)
     .replace(/\{gym_name\}/g, params.gymName)
     .replace(/\{expiry_date\}/g, params.expiryDate)
-    .replace(/\{balance_due\}/g, params.balanceDueFormatted);
+    .replace(/\{balance_due\}/g, params.balanceDueFormatted)
+    .replace(/\{training_type\}/g, formatTrainingType(params.trainingType));
+
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+}
+
+export function buildWelcomeWhatsAppLink(params: {
+  phone: string;
+  template?: string;
+  memberName: string;
+  gymName: string;
+  planName: string;
+  trainingType?: TrainingType;
+  membershipFeeFormatted: string;
+  trainingFeeFormatted: string;
+  amountPaidFormatted: string;
+  balanceDueFormatted: string;
+  startDate: string;
+  expiryDate: string;
+}): string {
+  const digits = normalizePhone(params.phone);
+  const rawTemplate = params.template?.trim() ? params.template : DEFAULT_WELCOME_TEMPLATE;
+
+  const msg = rawTemplate
+    .replace(/\{member_name\}/g, params.memberName)
+    .replace(/\{gym_name\}/g, params.gymName)
+    .replace(/\{plan_name\}/g, params.planName)
+    .replace(/\{training_type\}/g, formatTrainingType(params.trainingType))
+    .replace(/\{membership_fee\}/g, params.membershipFeeFormatted)
+    .replace(/\{training_fee\}/g, params.trainingFeeFormatted)
+    .replace(/\{amount_paid\}/g, params.amountPaidFormatted)
+    .replace(/\{balance_due\}/g, params.balanceDueFormatted)
+    .replace(/\{start_date\}/g, params.startDate)
+    .replace(/\{expiry_date\}/g, params.expiryDate);
 
   return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
 }
