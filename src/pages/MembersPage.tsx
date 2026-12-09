@@ -7,14 +7,18 @@ import {
   IndianRupee,
   Edit3,
   Trash2,
+  CheckCircle2,
+  Send,
 } from 'lucide-react';
 import { useGym } from '../context/GymContext';
-import { EnrichedMember, PaymentMode } from '../types/database';
+import { EnrichedMember, PaymentMode, TrainingType } from '../types/database';
 import {
   addDaysISO,
+  buildWelcomeWhatsAppLink,
   buildWhatsAppLink,
   formatDateShort,
   formatMoney,
+  formatTrainingType,
   todayISO,
 } from '../lib/utils';
 import { StatusBadge } from '../components/StatusBadge';
@@ -23,6 +27,40 @@ import { Modal } from '../components/Modal';
 type FilterTab = 'ALL' | 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'DUES';
 
 const PAYMENT_MODES: PaymentMode[] = ['UPI', 'CASH', 'CARD', 'BANK'];
+
+const TRAINING_OPTIONS: { value: TrainingType; label: string; badgeClass: string }[] = [
+  {
+    value: 'CARDIO',
+    label: 'Cardio Only',
+    badgeClass:
+      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+  },
+  {
+    value: 'STRENGTH',
+    label: 'Strength Only',
+    badgeClass:
+      'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
+  },
+  {
+    value: 'BOTH',
+    label: 'Cardio + Strength',
+    badgeClass:
+      'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30',
+  },
+];
+
+interface WelcomeReceiptPayload {
+  memberName: string;
+  phone: string;
+  planName: string;
+  trainingType: TrainingType;
+  membershipFee: number;
+  trainingFee: number;
+  amountPaid: number;
+  balanceDue: number;
+  startDate: string;
+  endDate: string;
+}
 
 export const MembersPage: React.FC = () => {
   const {
@@ -42,30 +80,32 @@ export const MembersPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<FilterTab>('ALL');
   const [batchFilter, setBatchFilter] = useState<string>('ALL');
+  const [trainingFilter, setTrainingFilter] = useState<'ALL' | TrainingType>('ALL');
 
-  // Add Member Modal State
+  // Add / Edit / Renew form states
   const [showAdd, setShowAdd] = useState(false);
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
+  const [trainingType, setTrainingType] = useState<TrainingType>('BOTH');
   const [batchId, setBatchId] = useState('');
   const [notes, setNotes] = useState('');
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [startDate, setStartDate] = useState(todayISO());
   const [endDate, setEndDate] = useState(addDaysISO(todayISO(), 30));
+  const [membershipFee, setMembershipFee] = useState(0);
   const [planPrice, setPlanPrice] = useState(1000);
   const [discount, setDiscount] = useState(0);
   const [amountPaidNow, setAmountPaidNow] = useState(1000);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('UPI');
   const [busy, setBusy] = useState(false);
 
-  // Renew Modal State
+  // Welcome WhatsApp Receipt Modal (triggers immediately after new enrollment)
+  const [welcomeReceipt, setWelcomeReceipt] = useState<WelcomeReceiptPayload | null>(null);
+
+  // Renew, Edit & Collect Balance modals
   const [renewTarget, setRenewTarget] = useState<EnrichedMember | null>(null);
-
-  // Edit Member Modal State
   const [editTarget, setEditTarget] = useState<EnrichedMember | null>(null);
-
-  // Collect Balance Modal State
   const [dueTarget, setDueTarget] = useState<EnrichedMember | null>(null);
   const [duePayAmount, setDuePayAmount] = useState(0);
 
@@ -76,12 +116,14 @@ export const MembersPage: React.FC = () => {
     const price = defaultPlan ? Number(defaultPlan.price) : 1000;
     setFullName('');
     setPhone('');
+    setTrainingType('BOTH');
     setBatchId(batches[0]?.id || '');
     setNotes('');
     setPhotoFile(null);
     setSelectedPlanId(defaultPlan?.id || '');
     setStartDate(start);
     setEndDate(addDaysISO(start, dur));
+    setMembershipFee(0);
     setPlanPrice(price);
     setDiscount(0);
     setAmountPaidNow(price);
@@ -89,21 +131,21 @@ export const MembersPage: React.FC = () => {
     setShowAdd(true);
   };
 
-  const handlePlanSelectChange = (pId: string, baseStart: string) => {
+  const handlePlanSelectChange = (pId: string, baseStart: string, currentMemFee = 0) => {
     setSelectedPlanId(pId);
     const p = plans.find((x) => x.id === pId);
     if (p) {
       const nextEnd = addDaysISO(baseStart, p.duration_days);
+      const tFee = Number(p.price);
       setEndDate(nextEnd);
-      setPlanPrice(Number(p.price));
+      setPlanPrice(tFee);
       setDiscount(0);
-      setAmountPaidNow(Number(p.price));
+      setAmountPaidNow(Math.max(0, tFee + Number(currentMemFee)));
     }
   };
 
   const openRenewModal = (member: EnrichedMember) => {
     const defaultPlan = plans.find((p) => p.is_active) || plans[0];
-    // Smart renewal start date: if still active, continue from previous expiry; if expired, start today
     const baseStart =
       member.latestSub && (member.daysLeft ?? -1) >= 0
         ? addDaysISO(member.latestSub.end_date, 1)
@@ -114,6 +156,7 @@ export const MembersPage: React.FC = () => {
     setSelectedPlanId(defaultPlan?.id || '');
     setStartDate(baseStart);
     setEndDate(addDaysISO(baseStart, dur));
+    setMembershipFee(0);
     setPlanPrice(price);
     setDiscount(0);
     setAmountPaidNow(price);
@@ -126,23 +169,46 @@ export const MembersPage: React.FC = () => {
     setBusy(true);
     try {
       const chosenPlan = plans.find((p) => p.id === selectedPlanId);
+      const finalPlanName = chosenPlan?.name || 'Custom Plan';
+      const memFeeNum = Number(membershipFee || 0);
+      const trainFeeNum = Number(planPrice || 0);
+      const discNum = Number(discount || 0);
+      const paidNum = Number(amountPaidNow || 0);
+      const pendingDue = Math.max(0, memFeeNum + trainFeeNum - discNum - paidNum);
+
       await createMemberWithSubscription({
         fullName: fullName.trim(),
         phone: phone.trim(),
+        trainingType,
         batchId: batchId || null,
         joinDate: startDate,
         notes: notes.trim(),
         photoFile,
         planId: chosenPlan?.id || null,
-        planName: chosenPlan?.name || 'Custom Plan',
+        planName: finalPlanName,
         startDate,
         endDate,
-        planPrice: Number(planPrice),
-        discount: Number(discount),
-        amountPaidNow: Number(amountPaidNow),
+        planPrice: trainFeeNum,
+        membershipFee: memFeeNum,
+        discount: discNum,
+        amountPaidNow: paidNum,
         paymentMode,
       });
+
       setShowAdd(false);
+      // Immediately pop open the Welcome WhatsApp Receipt modal!
+      setWelcomeReceipt({
+        memberName: fullName.trim(),
+        phone: phone.trim(),
+        planName: finalPlanName,
+        trainingType,
+        membershipFee: memFeeNum,
+        trainingFee: trainFeeNum,
+        amountPaid: paidNum,
+        balanceDue: pendingDue,
+        startDate,
+        endDate,
+      });
     } catch (err: any) {
       alert(err?.message || 'Could not create member');
     } finally {
@@ -163,6 +229,7 @@ export const MembersPage: React.FC = () => {
         startDate,
         endDate,
         planPrice: Number(planPrice),
+        membershipFee: Number(membershipFee || 0),
         discount: Number(discount),
         amountPaidNow: Number(amountPaidNow),
         paymentMode,
@@ -185,6 +252,7 @@ export const MembersPage: React.FC = () => {
         {
           full_name: fullName.trim(),
           phone: phone.trim(),
+          training_type: trainingType,
           batch_id: batchId || null,
           notes: notes.trim(),
         },
@@ -219,6 +287,7 @@ export const MembersPage: React.FC = () => {
       if (tab === 'EXPIRED' && m.status !== 'EXPIRED') return false;
       if (tab === 'DUES' && m.totalBalanceDue <= 0) return false;
       if (batchFilter !== 'ALL' && m.batch_id !== batchFilter) return false;
+      if (trainingFilter !== 'ALL' && (m.training_type || 'BOTH') !== trainingFilter) return false;
 
       if (query.trim()) {
         const q = query.toLowerCase();
@@ -230,7 +299,30 @@ export const MembersPage: React.FC = () => {
       }
       return true;
     });
-  }, [enrichedMembers, tab, batchFilter, query]);
+  }, [enrichedMembers, tab, batchFilter, trainingFilter, query]);
+
+  const totalPayablePreview = Math.max(
+    0,
+    Number(membershipFee || 0) + Number(planPrice || 0) - Number(discount || 0)
+  );
+  const pendingBalancePreview = Math.max(0, totalPayablePreview - Number(amountPaidNow || 0));
+
+  const welcomeWhatsAppUrl = welcomeReceipt
+    ? buildWelcomeWhatsAppLink({
+        phone: welcomeReceipt.phone,
+        template: gym?.welcome_whatsapp_template,
+        memberName: welcomeReceipt.memberName,
+        gymName: gym?.name || 'our gym',
+        planName: welcomeReceipt.planName,
+        trainingType: welcomeReceipt.trainingType,
+        membershipFeeFormatted: formatMoney(welcomeReceipt.membershipFee, currency),
+        trainingFeeFormatted: formatMoney(welcomeReceipt.trainingFee, currency),
+        amountPaidFormatted: formatMoney(welcomeReceipt.amountPaid, currency),
+        balanceDueFormatted: formatMoney(welcomeReceipt.balanceDue, currency),
+        startDate: formatDateShort(welcomeReceipt.startDate),
+        expiryDate: formatDateShort(welcomeReceipt.endDate),
+      })
+    : '#';
 
   return (
     <div className="space-y-6">
@@ -238,7 +330,7 @@ export const MembersPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold">Members & Renewals</h1>
           <p className="text-sm text-slate-500">
-            Track expiry dates, partial balance dues, workout batches, and 1-tap WhatsApp reminders
+            Track training programs, admission & training fees, expiry dates, and WhatsApp receipts
           </p>
         </div>
         <button
@@ -263,6 +355,16 @@ export const MembersPage: React.FC = () => {
               className="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand"
             />
           </div>
+          <select
+            value={trainingFilter}
+            onChange={(e) => setTrainingFilter(e.target.value as 'ALL' | TrainingType)}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+          >
+            <option value="ALL">All Training Types</option>
+            <option value="CARDIO">Cardio Only</option>
+            <option value="STRENGTH">Strength Only</option>
+            <option value="BOTH">Cardio + Strength</option>
+          </select>
           <select
             value={batchFilter}
             onChange={(e) => setBatchFilter(e.target.value)}
@@ -302,7 +404,7 @@ export const MembersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Member Cards / List */}
+      {/* Member List */}
       {filtered.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-sm text-slate-400">
           No members match your current filter.
@@ -310,13 +412,33 @@ export const MembersPage: React.FC = () => {
       ) : (
         <div className="grid gap-3">
           {filtered.map((m) => {
-            const waUrl = buildWhatsAppLink({
+            const tMeta =
+              TRAINING_OPTIONS.find((t) => t.value === (m.training_type || 'BOTH')) ||
+              TRAINING_OPTIONS[2];
+
+            const reminderWaUrl = buildWhatsAppLink({
               phone: m.phone,
               template: gym?.whatsapp_template || '',
               memberName: m.full_name,
               gymName: gym?.name || 'our gym',
               expiryDate: formatDateShort(m.latestSub?.end_date),
               balanceDueFormatted: formatMoney(m.totalBalanceDue, currency),
+              trainingType: m.training_type,
+            });
+
+            const memberWelcomeWaUrl = buildWelcomeWhatsAppLink({
+              phone: m.phone,
+              template: gym?.welcome_whatsapp_template,
+              memberName: m.full_name,
+              gymName: gym?.name || 'our gym',
+              planName: m.latestSub?.plan_name || 'Gym Membership',
+              trainingType: m.training_type,
+              membershipFeeFormatted: formatMoney(Number(m.latestSub?.membership_fee || 0), currency),
+              trainingFeeFormatted: formatMoney(Number(m.latestSub?.plan_price || 0), currency),
+              amountPaidFormatted: formatMoney(Number(m.latestSub?.amount_paid || 0), currency),
+              balanceDueFormatted: formatMoney(m.totalBalanceDue, currency),
+              startDate: formatDateShort(m.latestSub?.start_date || m.join_date),
+              expiryDate: formatDateShort(m.latestSub?.end_date),
             });
 
             return (
@@ -341,6 +463,11 @@ export const MembersPage: React.FC = () => {
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-bold text-sm sm:text-base">{m.full_name}</h3>
                       <StatusBadge status={m.status} daysLeft={m.daysLeft} />
+                      <span
+                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${tMeta.badgeClass}`}
+                      >
+                        {tMeta.label}
+                      </span>
                       {m.totalBalanceDue > 0 && (
                         <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
                           Balance Due: {formatMoney(m.totalBalanceDue, currency)}
@@ -351,10 +478,23 @@ export const MembersPage: React.FC = () => {
                       📞 {m.phone} • {m.batchName ? `🕒 ${m.batchName}` : 'Unassigned Batch'}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Plan: <strong className="text-slate-700 dark:text-slate-200">{m.latestSub?.plan_name || '—'}</strong> • Valid till:{' '}
+                      Plan:{' '}
+                      <strong className="text-slate-700 dark:text-slate-200">
+                        {m.latestSub?.plan_name || '—'}
+                      </strong>{' '}
+                      • Valid till:{' '}
                       <strong className="text-slate-700 dark:text-slate-200">
                         {formatDateShort(m.latestSub?.end_date)}
                       </strong>
+                      {Number(m.latestSub?.membership_fee || 0) > 0 && (
+                        <>
+                          {' '}
+                          • Membership Fee:{' '}
+                          <strong>
+                            {formatMoney(Number(m.latestSub?.membership_fee), currency)}
+                          </strong>
+                        </>
+                      )}
                       {m.notes ? ` • Note: ${m.notes}` : ''}
                     </p>
                   </div>
@@ -362,13 +502,25 @@ export const MembersPage: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <a
-                    href={waUrl}
+                    href={memberWelcomeWaUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    title="Send Welcome & Fee Receipt on WhatsApp"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-xs font-semibold transition"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Welcome WA
+                  </a>
+
+                  <a
+                    href={reminderWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Send Expiry / Due Reminder on WhatsApp"
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium transition"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp
+                    Reminder
                   </a>
 
                   <button
@@ -397,6 +549,7 @@ export const MembersPage: React.FC = () => {
                     onClick={() => {
                       setFullName(m.full_name);
                       setPhone(m.phone);
+                      setTrainingType(m.training_type || 'BOTH');
                       setBatchId(m.batch_id || '');
                       setNotes(m.notes || '');
                       setPhotoFile(null);
@@ -429,9 +582,9 @@ export const MembersPage: React.FC = () => {
       {/* Enroll New Member Modal */}
       <Modal
         open={showAdd}
-        title="Enroll New Member & First Payment"
+        title="Enroll New Member & Fee Breakdown"
         onClose={() => setShowAdd(false)}
-        maxWidth="max-w-xl"
+        maxWidth="max-w-2xl"
       >
         <form onSubmit={handleCreateMember} className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-3.5">
@@ -456,6 +609,30 @@ export const MembersPage: React.FC = () => {
                 placeholder="+91 9876543210"
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
+            </div>
+          </div>
+
+          {/* Training Program Selection (Cardio / Strength / Both) */}
+          <div>
+            <label className="block text-xs font-medium mb-1.5">Training Program *</label>
+            <div className="grid grid-cols-3 gap-2.5">
+              {TRAINING_OPTIONS.map((opt) => {
+                const active = trainingType === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setTrainingType(opt.value)}
+                    className={`py-2.5 px-3 rounded-xl border text-xs font-semibold transition ${
+                      active
+                        ? 'bg-brand text-white border-brand shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-brand/50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -490,10 +667,10 @@ export const MembersPage: React.FC = () => {
 
           <div className="grid sm:grid-cols-3 gap-3.5">
             <div>
-              <label className="block text-xs font-medium mb-1">Membership Plan</label>
+              <label className="block text-xs font-medium mb-1">Training Plan</label>
               <select
                 value={selectedPlanId}
-                onChange={(e) => handlePlanSelectChange(e.target.value, startDate)}
+                onChange={(e) => handlePlanSelectChange(e.target.value, startDate, membershipFee)}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               >
                 {plans.map((p) => (
@@ -519,7 +696,7 @@ export const MembersPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Expiry Date</label>
+              <label className="block text-xs font-medium mb-1">Valid Till (Expiry)</label>
               <input
                 type="date"
                 required
@@ -530,14 +707,38 @@ export const MembersPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* Separate Membership / Admission Fee + Training Fee */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div>
-              <label className="block text-xs font-medium mb-1">Plan Fee ({currency})</label>
+              <label className="block text-xs font-medium mb-1">
+                Membership Fee ({currency})
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={membershipFee}
+                onChange={(e) => {
+                  const mf = Number(e.target.value);
+                  setMembershipFee(mf);
+                  setAmountPaidNow(Math.max(0, mf + Number(planPrice) - Number(discount)));
+                }}
+                placeholder="Admission fee"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Training Fee ({currency})
+              </label>
               <input
                 type="number"
                 min={0}
                 value={planPrice}
-                onChange={(e) => setPlanPrice(Number(e.target.value))}
+                onChange={(e) => {
+                  const tf = Number(e.target.value);
+                  setPlanPrice(tf);
+                  setAmountPaidNow(Math.max(0, Number(membershipFee) + tf - Number(discount)));
+                }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
             </div>
@@ -550,7 +751,7 @@ export const MembersPage: React.FC = () => {
                 onChange={(e) => {
                   const d = Number(e.target.value);
                   setDiscount(d);
-                  setAmountPaidNow(Math.max(0, planPrice - d));
+                  setAmountPaidNow(Math.max(0, Number(membershipFee) + Number(planPrice) - d));
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
@@ -565,8 +766,8 @@ export const MembersPage: React.FC = () => {
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-semibold"
               />
             </div>
-            <div>
-              <label className="block text-xs font-medium mb-1">Payment Mode</label>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-xs font-medium mb-1">Mode</label>
               <select
                 value={paymentMode}
                 onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
@@ -592,22 +793,108 @@ export const MembersPage: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <span className="text-xs text-slate-500">
-              Pending Balance:{' '}
-              <strong>
-                {formatMoney(Math.max(0, planPrice - discount - amountPaidNow), currency)}
-              </strong>
-            </span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="text-xs text-slate-500 space-x-3">
+              <span>
+                Total Payable: <strong>{formatMoney(totalPayablePreview, currency)}</strong>
+              </span>
+              <span>•</span>
+              <span>
+                Pending Balance:{' '}
+                <strong className={pendingBalancePreview > 0 ? 'text-rose-600' : ''}>
+                  {formatMoney(pendingBalancePreview, currency)}
+                </strong>
+              </span>
+            </div>
             <button
               type="submit"
               disabled={busy}
               className="px-5 py-2.5 rounded-xl bg-brand text-white text-sm font-semibold shadow-sm hover:opacity-95 disabled:opacity-50"
             >
-              {busy ? 'Saving...' : 'Enroll & Record Income'}
+              {busy ? 'Enrolling...' : 'Enroll & Prepare Welcome WhatsApp →'}
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Post-Enrollment Welcome WhatsApp Receipt Modal */}
+      <Modal
+        open={Boolean(welcomeReceipt)}
+        title="Member Enrolled Successfully!"
+        onClose={() => setWelcomeReceipt(null)}
+      >
+        {welcomeReceipt && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30">
+              <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  {welcomeReceipt.memberName} is now active!
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Send their welcome message & fee receipt directly on WhatsApp below.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 text-xs space-y-2">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Training Program:</span>
+                <strong>{formatTrainingType(welcomeReceipt.trainingType)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Plan:</span>
+                <strong>{welcomeReceipt.planName}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Membership / Admission Fee:</span>
+                <strong>{formatMoney(welcomeReceipt.membershipFee, currency)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Training Fee:</span>
+                <strong>{formatMoney(welcomeReceipt.trainingFee, currency)}</strong>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2">
+                <span className="text-slate-500">Total Paid Today:</span>
+                <strong className="text-emerald-600 dark:text-emerald-400">
+                  {formatMoney(welcomeReceipt.amountPaid, currency)}
+                </strong>
+              </div>
+              {welcomeReceipt.balanceDue > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Pending Balance:</span>
+                  <strong className="text-rose-600">
+                    {formatMoney(welcomeReceipt.balanceDue, currency)}
+                  </strong>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-500">Valid Till:</span>
+                <strong>{formatDateShort(welcomeReceipt.endDate)}</strong>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <a
+                href={welcomeWhatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setWelcomeReceipt(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Send Welcome WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => setWelcomeReceipt(null)}
+                className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Renew Membership Modal */}
@@ -621,7 +908,7 @@ export const MembersPage: React.FC = () => {
             <label className="block text-xs font-medium mb-1">Select Plan</label>
             <select
               value={selectedPlanId}
-              onChange={(e) => handlePlanSelectChange(e.target.value, startDate)}
+              onChange={(e) => handlePlanSelectChange(e.target.value, startDate, membershipFee)}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
             >
               {plans.map((p) => (
@@ -660,14 +947,32 @@ export const MembersPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium mb-1">Plan Fee ({currency})</label>
+              <label className="block text-xs font-medium mb-1">Membership Fee ({currency})</label>
+              <input
+                type="number"
+                min={0}
+                value={membershipFee}
+                onChange={(e) => {
+                  const mf = Number(e.target.value);
+                  setMembershipFee(mf);
+                  setAmountPaidNow(Math.max(0, mf + Number(planPrice) - Number(discount)));
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Training Fee ({currency})</label>
               <input
                 type="number"
                 min={0}
                 value={planPrice}
-                onChange={(e) => setPlanPrice(Number(e.target.value))}
+                onChange={(e) => {
+                  const tf = Number(e.target.value);
+                  setPlanPrice(tf);
+                  setAmountPaidNow(Math.max(0, Number(membershipFee) + tf - Number(discount)));
+                }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
             </div>
@@ -680,7 +985,7 @@ export const MembersPage: React.FC = () => {
                 onChange={(e) => {
                   const d = Number(e.target.value);
                   setDiscount(d);
-                  setAmountPaidNow(Math.max(0, planPrice - d));
+                  setAmountPaidNow(Math.max(0, Number(membershipFee) + Number(planPrice) - d));
                 }}
                 className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
               />
@@ -750,6 +1055,25 @@ export const MembersPage: React.FC = () => {
               onChange={(e) => setPhone(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1.5">Training Program</label>
+            <div className="grid grid-cols-3 gap-2">
+              {TRAINING_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setTrainingType(opt.value)}
+                  className={`py-2 px-2.5 rounded-xl border text-xs font-semibold transition ${
+                    trainingType === opt.value
+                      ? 'bg-brand text-white border-brand'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Workout Batch</label>
