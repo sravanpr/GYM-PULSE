@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useGym } from '../context/GymContext';
 import { THEME_PRESETS, applyGymTheme } from '../lib/theme';
-import { downloadFile, formatMoney, todayISO } from '../lib/utils';
+import { DEFAULT_WELCOME_TEMPLATE, downloadFile, formatMoney, todayISO } from '../lib/utils';
 import { Modal } from '../components/Modal';
 
 const CURRENCIES = ['₹', '$', '€', '£', 'AED'];
@@ -35,11 +35,13 @@ export const SettingsPage: React.FC = () => {
   const [themeColor, setThemeColor] = useState(gym?.theme_color || '#10B981');
   const [darkMode, setDarkMode] = useState(gym?.dark_mode || false);
   const [waTemplate, setWaTemplate] = useState(gym?.whatsapp_template || '');
+  const [welcomeWaTemplate, setWelcomeWaTemplate] = useState(
+    gym?.welcome_whatsapp_template || DEFAULT_WELCOME_TEMPLATE
+  );
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [savingBrand, setSavingBrand] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
 
-  // Plan modal state
   const [showPlanModal, setShowPlanModal] = useState(false);
   const [planId, setPlanId] = useState<string | undefined>(undefined);
   const [planName, setPlanName] = useState('');
@@ -54,6 +56,7 @@ export const SettingsPage: React.FC = () => {
       setThemeColor(gym.theme_color);
       setDarkMode(gym.dark_mode);
       setWaTemplate(gym.whatsapp_template);
+      setWelcomeWaTemplate(gym.welcome_whatsapp_template || DEFAULT_WELCOME_TEMPLATE);
     }
   }, [gym]);
 
@@ -69,6 +72,7 @@ export const SettingsPage: React.FC = () => {
           theme_color: themeColor,
           dark_mode: darkMode,
           whatsapp_template: waTemplate,
+          welcome_whatsapp_template: welcomeWaTemplate,
         },
         logoFile
       );
@@ -115,11 +119,11 @@ export const SettingsPage: React.FC = () => {
       <div>
         <h1 className="text-2xl font-bold">Branding, Plans & Backup</h1>
         <p className="text-sm text-slate-500">
-          Customize your gym's white-label theme, membership packages, WhatsApp reminders, and offline backups
+          Customize your gym's white-label theme, membership packages, WhatsApp templates, and offline backups
         </p>
       </div>
 
-      {/* White-Label Branding & WhatsApp */}
+      {/* White-Label Branding & WhatsApp Templates */}
       <form
         onSubmit={handleSaveBranding}
         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5"
@@ -227,21 +231,45 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
 
-        {/* WhatsApp Reminder Template */}
+        {/* Welcome WhatsApp Receipt Template */}
         <div className="pt-2">
+          <div className="flex items-center gap-2 mb-1.5">
+            <MessageCircle className="w-4 h-4 text-brand" />
+            <label className="text-xs font-semibold">
+              WhatsApp Welcome & Enrollment Receipt Template
+            </label>
+          </div>
+          <textarea
+            rows={3}
+            value={welcomeWaTemplate}
+            onChange={(e) => setWelcomeWaTemplate(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm"
+          />
+          <p className="text-[11px] text-slate-400 mt-1">
+            Available tags: <code>{'{member_name}'}</code>, <code>{'{gym_name}'}</code>,{' '}
+            <code>{'{training_type}'}</code>, <code>{'{plan_name}'}</code>,{' '}
+            <code>{'{membership_fee}'}</code>, <code>{'{training_fee}'}</code>,{' '}
+            <code>{'{amount_paid}'}</code>, <code>{'{balance_due}'}</code>,{' '}
+            <code>{'{expiry_date}'}</code>
+          </p>
+        </div>
+
+        {/* Expiry Reminder WhatsApp Template */}
+        <div>
           <div className="flex items-center gap-2 mb-1.5">
             <MessageCircle className="w-4 h-4 text-emerald-500" />
             <label className="text-xs font-semibold">WhatsApp Expiry Reminder Template</label>
           </div>
           <textarea
-            rows={3}
+            rows={2}
             value={waTemplate}
             onChange={(e) => setWaTemplate(e.target.value)}
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm"
           />
           <p className="text-[11px] text-slate-400 mt-1">
             Available tags: <code>{'{member_name}'}</code>, <code>{'{gym_name}'}</code>,{' '}
-            <code>{'{expiry_date}'}</code>, <code>{'{balance_due}'}</code>
+            <code>{'{training_type}'}</code>, <code>{'{expiry_date}'}</code>,{' '}
+            <code>{'{balance_due}'}</code>
           </p>
         </div>
 
@@ -251,7 +279,7 @@ export const SettingsPage: React.FC = () => {
             disabled={savingBrand}
             className="px-5 py-2.5 rounded-xl bg-brand text-white text-sm font-semibold shadow-sm hover:opacity-95 disabled:opacity-50"
           >
-            {savingBrand ? 'Saving...' : 'Save Branding & Template'}
+            {savingBrand ? 'Saving...' : 'Save Branding & Templates'}
           </button>
         </div>
       </form>
@@ -262,7 +290,7 @@ export const SettingsPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <Package className="w-5 h-5 text-brand" />
             <div>
-              <h2 className="text-base font-bold">Membership Plans & Pricing</h2>
+              <h2 className="text-base font-bold">Training Plans & Pricing</h2>
               <p className="text-xs text-slate-500">
                 Templates used during 1-click member enrollment and renewals
               </p>
@@ -345,7 +373,7 @@ export const SettingsPage: React.FC = () => {
       {/* Plan Modal */}
       <Modal
         open={showPlanModal}
-        title={planId ? 'Edit Membership Plan' : 'New Membership Plan'}
+        title={planId ? 'Edit Training Plan' : 'New Training Plan'}
         onClose={() => setShowPlanModal(false)}
       >
         <form onSubmit={handleSavePlan} className="space-y-4">
@@ -373,7 +401,7 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Price ({currency}) *</label>
+              <label className="block text-xs font-medium mb-1">Training Fee ({currency}) *</label>
               <input
                 type="number"
                 min={0}
